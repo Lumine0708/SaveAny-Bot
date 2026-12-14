@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"github.com/celestix/gotgproto"
@@ -17,6 +18,8 @@ import (
 	"github.com/krau/SaveAny-Bot/common/utils/tgutil"
 	"github.com/krau/SaveAny-Bot/config"
 	"github.com/krau/SaveAny-Bot/database"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 var ectx *ext.Context
@@ -57,11 +60,27 @@ func Init(ctx context.Context) <-chan struct{} {
 			}{nil, err}
 			return
 		}
+		// Route SDK diagnostics through the existing daily stdout log.
+		sdkLogger := zap.New(zapcore.NewCore(
+			zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
+			zapcore.AddSync(os.Stdout), zap.DebugLevel,
+		)).Named("telegram-sdk")
 		client, err := gotgproto.NewClient(
 			config.C().Telegram.AppID,
 			config.C().Telegram.AppHash,
 			gotgproto.ClientTypeBot(config.C().Telegram.Token),
 			&gotgproto.ClientOpts{
+				AckBatchSize: 8,
+				Logger:       sdkLogger,
+				RunMiddleware: func(run func(context.Context, func(context.Context) error) error, runCtx context.Context, f func(context.Context) error) error {
+					err := run(runCtx, f)
+					if runCtx.Err() == nil {
+						sdkLogger.Error("Telegram client run exited", zap.Error(err))
+					} else {
+						sdkLogger.Info("Telegram client run stopped", zap.Error(err))
+					}
+					return err
+				},
 				Session:          sessionMaker.SqlSession(database.GetDialect(config.C().DB.Session)),
 				DisableCopyright: true,
 				Middlewares:      middleware.NewBotMiddlewares(ctx, 5*time.Minute),
